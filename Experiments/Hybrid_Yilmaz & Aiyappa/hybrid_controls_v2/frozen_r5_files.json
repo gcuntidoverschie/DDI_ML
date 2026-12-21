@@ -1,0 +1,10 @@
+{
+  "train": "ogb_train_pos.npy",
+  "val": "ogb_val_pos.npy",
+  "test": "ogb_test_pos.npy",
+  "cres_train": "cres_train.npy",
+  "cres_val": "cres_val.npy",
+  "cres": "cres_test.npy",
+  "random": "random_neg_test.npy",
+  "matched": "degmatched_neg_test.npy"
+}
