@@ -1,9 +1,3 @@
-# Capstone project | Degree bias in drug–drug interaction prediction
-
-# Does changing how negative training pairs are sampled reduce degree bias?
-# All four samplers use the same test pairs for a fair comparison.
-# Start with run() for the experiment, then follow draw() for each sampler.
-
 """Four training samplers, three logistic models, two fixed heuristics, three frozen test panels."""
 import sys
 import warnings
@@ -41,8 +35,6 @@ SIZES = dict(train=1066276, val=133263, test=133117, cres_train=2834,
 PANELS = ("random", "matched", "cres")
 
 
-# Each array has a hash to check whether two runs used the same
-# pairs in the same order. Equal sample sizes alone would miss a changed pair.
 def digest(x):
     return hashlib.sha256(np.ascontiguousarray(x, dtype="<i8").tobytes()).hexdigest()
 
@@ -76,9 +68,6 @@ def load_data(a):
     return data, paths
 
 
-# 1. Keep the evaluation pairs separate from the training draws.
-# Reserve both directions because (A, B) and (B, A) describe the same pair.
-# An eligible non-edge is an assumed negative. It could be an unknown interaction.
 def validate(data, n, strict):
     blocked = np.eye(n, dtype=bool)
     for k, x in data.items():
@@ -107,9 +96,6 @@ def validate(data, n, strict):
     return blocked
 
 
-# 2. Sample training negatives.
-# Each known interaction contributes one count to each drug. This is why
-# the sum of all degrees is twice the number of positive pairs.
 def degree(x, n):
     return np.bincount(x.ravel(), minlength=n)
 
@@ -120,19 +106,13 @@ def sample(blocked, d, balanced, seed):
     n, m = len(d), int(d.sum() // 2)
     used = blocked.copy()
     chunks, short = [], 0
-    # B follows Algorithm 2 of Yılmaz et al. (2025). Randomising the order
-    # changes which drugs get first choice of the available partners.
     if balanced:
         for i in rng.permutation(np.flatnonzero(d)):
-            # A drug with degree 5 initiates 3 draws. Other drugs can also pick it,
-            # so this quota only approximately matches its positive frequency.
             candidates = np.flatnonzero((~used[i]) & (d > 0))
             quota = (d[i] + 1) // 2
             size = min(quota, len(candidates))
             short += quota - size
             if not size:
-                # If the remaining partners have degrees 10 and 30, their chances
-                # on the first draw are 25% and 75%.
                 continue
             p = d[candidates].astype(float)
             j = rng.choice(candidates, size, replace=False, p=p / p.sum())
@@ -140,8 +120,6 @@ def sample(blocked, d, balanced, seed):
             chunks.append(i * n + j)
     selected = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.int64)
     fill = max(0, m - len(selected))
-    # For A this fills the entire sample uniformly. For B it only fills
-    # a shortfall, using degree products as a fallback.
     if fill:
         valid = np.triu(~used, 1)
         if balanced:
@@ -186,9 +164,6 @@ def demo():
                 random=rest[100:300], matched=rest[300:350]), {}
 
 
-# 3. Match pairs by the degrees of both drugs.
-# Quantiles give roughly equal numbers of drugs per bin. Tied degrees
-# can leave fewer occupied bins than requested.
 def degree_bins(degrees, n_bins=20):
     """Quantile bins of log(1 + degree); keep tied degrees together."""
     if n_bins < 1:
@@ -198,8 +173,6 @@ def degree_bins(degrees, n_bins=20):
     return (np.searchsorted(cuts, logd, side="right"), cuts)
 
 
-# A low–high pair and a high–low pair belong to the same group. Counting
-# these combinations captures information lost by counting endpoints alone.
 def strata(pairs, bins):
     """Encode the unordered pair of endpoint-degree bins."""
     b = np.sort(bins[pairs], axis=1)
@@ -239,8 +212,6 @@ def plan(train, blocked, d, bins, allow_partial, subset_seed):
     groups, coverage = [], []
     pos_order = np.argsort(positive, kind="stable")
     offset = 0
-    # For example, 80 positives and 60 eligible negatives allow 60 matches.
-    # With partial matching, all four arms retain the same 60 positives.
     for s, target in zip(*np.unique(positive, return_counts=True)):
         ids = pos_order[offset:offset+target]
         offset += target
@@ -266,13 +237,9 @@ def matched_draw(groups, d, weighted, seed):
     rng = generator(seed, 4 if weighted else 3)
     selected = []
     for pool, count in groups:
-        # If the quota requires every pair, weighting cannot change the selection.
         if count == len(pool):
             selected.append(pool)
             continue
-        # C draws uniformly within each group. D uses the same quota
-        # and gives each remaining pair a weight proportional to d_i × d_j.
-        # Comparing C and D isolates this change in sampling probabilities.
         p = None
         if weighted:
             i, j = divmod(pool, len(d))
@@ -285,7 +252,7 @@ def matched_draw(groups, d, weighted, seed):
 def draw(arm, seed, groups, blocked, d, count):
     short = fill = 0
     if arm in ("A", "B"):
-        # Apply the original sampler on the original training graph.
+        # Use the uploaded sampler unchanged on the original training graph.
         neg, short, fill = sample(blocked, d, arm == "B", seed)
         if len(neg) > count:
             neg = neg[generator(seed, 2).choice(len(neg), count, replace=False)]
@@ -297,10 +264,6 @@ def draw(arm, seed, groups, blocked, d, count):
     return neg, short, fill
 
 
-# 4. Check what the sampler actually balanced.
-# Endpoint TV compares individual drug frequencies. Degree KS compares
-# their degree distributions. Joint bin TV checks the pair combinations.
-# Even if joint bin TV is zero, exact degrees can still differ within bins.
 def diagnose(pos, neg, d, bins):
     width = (int(bins.max())+1)**2
     def hist(e):
@@ -315,15 +278,11 @@ def diagnose(pos, neg, d, bins):
                 product_ks=ks_2samp(pp, pn, method="asymp").statistic)
 
 
-# Sorting makes the two degree features independent of drug order.
-# log1p compresses large counts and is defined when a count is zero.
 def features(e, d, cn):
     i, j = e.T
     return np.column_stack((np.sort(np.log1p(d[e]), axis=1), np.log1p(cn[i, j])))
 
 
-# Each row has two ones, one for each drug. The fitted score adds their
-# coefficients and an intercept. This tests how much drug identity alone predicts.
 def identity(e, n):
     return sparse.csr_matrix((np.ones(e.size), e.ravel(), np.arange(0, e.size+1, 2)),
                              shape=(len(e), n))
@@ -338,119 +297,17 @@ def common_counts(train, n):
     # One shared undirected graph. No test edges or sampled negatives enter it.
     adj = np.zeros((n, n), dtype=np.float32)
     i, j = train.T
-    # The dot product of two adjacency rows counts the drugs that interact
-    # with both endpoints. High-degree drugs can share many neighbours by chance.
     adj[i,j] = adj[j,i] = 1
     return adj @ adj.T
 
 
-# 5. Evaluate on each frozen panel.
-# An AUROC of 0.3 is as far from chance as 0.7, but the ranking is reversed.
-# Reporting AUROC alongside the absolute gap preserves the ranking direction.
-def mass(e, w, n):
-    i, j = e.T
-    return (np.bincount(i, w, minlength=n) + np.bincount(j, w, minlength=n)) / 2
-
-
-def weights(e, n, steps):
-    """Symmetric Algorithm 1 update, alpha=1/2, positive or negative class."""
-    i, j = e.T
-    w = np.full(len(e), 1. / len(e))
-    initial = mass(e, w, n)
-    q = (initial > 0).astype(float)
-    q /= q.sum()
-    best, err, it = w.copy(), np.linalg.norm(initial - q), 0
-    for t in range(steps):
-        r = mass(e, w, n)
-        # Both endpoints share the correction. Keep the weights with the lowest L2 error
-        # because the graph may make a perfectly uniform solution impossible.
-        factor = np.sqrt(q / np.maximum(r, 1e-150))
-        w *= factor[i] * factor[j]
-        w /= w.sum()
-        loss = np.linalg.norm(mass(e, w, n) - q)
-        if loss < err:
-            best, err, it = w.copy(), loss, t + 1
-        if loss < 1e-10:
-            break
-    after = mass(e, best, n)
-    return best * len(e), dict(nodes=int((q > 0).sum()), iterations=it,
-                               tv_before=tv(initial, q), tv_after=tv(after, q),
-                               effective_pairs=float(1 / (best @ best)),
-                               max_share=float(best.max()))
-
-
-def panel_weights(out, panel, pos, neg, n, cache, diagnostics):
-    # Balance each class separately. Scaling back to the original pair
-    # count keeps the panel's prevalence unchanged, which matters for AP.
-    parts, before, after = [], [], []
-    for label, edges in zip(("positive", "negative"), (pos, neg)):
-        key = digest(edges)
-        if key not in cache:
-            cache[key] = weights(edges, n, 100)
-        w, info = cache[key]
-        parts.append(w)
-        before.append(mass(edges, np.ones(len(edges))/len(edges), n))
-        after.append(mass(edges, w/w.sum(), n))
-        diagnostics.append(dict(panel=panel, label=label, pairs=len(edges), sha256=key, **info))
-    # Uniformity within each class can still leave different drugs represented
-    # across the two classes. Check this separately for each panel.
-    for row in diagnostics[-2:]:
-        row.update(class_tv_before=tv(*before), class_tv_after=tv(*after))
-    w = np.concatenate(parts)
-    np.savez_compressed(out/(panel+"_evaluation.npz"), pairs=np.vstack((pos,neg)),
-                        labels=np.repeat([1,0],[len(pos),len(neg)]), weights=w)
-    return w
-
-
-def compare_evaluations(out, ordinary, weighted, diagnostics, heading):
-    # Compute each change on the same predictions before averaging over seeds.
-    groups = {}
-    for a,b in zip(ordinary, weighted, strict=True):
-        keys = ("model","arm","panel","seed","positive_sha256","negative_sha256")
-        if any(a[k]!=b[k] for k in keys):
-            raise ValueError("Unpaired evaluations")
-        groups.setdefault((a["model"],a["arm"],a["panel"]), []).append((a,b))
-    rows = []
-    lines = [heading, "", "## Standard vs node-weighted evaluation", "",
-             "S = standard, W = weighted. Changes are W minus S. Positive gap reduction means closer to chance.",
-             "A change here reflects evaluation weights alone. Compare AP within the same panel.",
-             "A = uniform, B = Yılmaz, C = bin matching, D = hybrid. Matched = degree-matched, cres = CRESCENDDI.",
-             "", "## Weight diagnostics", "",
-             "ESS measures weight concentration. Class TV compares positive and negative drug frequencies.",
-             "A lower within-class TV can coincide with a higher class TV if the classes cover different drugs.", "",
-             "| Panel | Class | Pairs | ESS | Within TV S | Within TV W | Class TV S | Class TV W |",
-             "|---|---|---:|---:|---:|---:|---:|---:|"]
-    for r in diagnostics:
-        lines.append("| {panel} | {label} | {pairs} | {effective_pairs:.1f} | {tv_before:.4f} | {tv_after:.4f} | {class_tv_before:.4f} | {class_tv_after:.4f} |".format(**r))
-    for model in (*MODELS,*FIXED):
-        lines.extend(["", "## "+LABELS[model], "",
-                      "| Panel | Arm | AUROC S | AUROC W | Δ AUROC | Gap S | Gap W | Gap reduction | AP S | AP W | Δ AP |",
-                      "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
-        for panel in PANELS:
-            for arm in (ARMS if model in MODELS else ["fixed"]):
-                pairs = groups[model,arm,panel]
-                row = dict(model=model, panel=panel, arm=arm, runs=len(pairs))
-                cells = [panel,arm]
-                for k in ("auroc","gap","ap"):
-                    s,w = np.array([(a[k],b[k]) for a,b in pairs]).T
-                    diff = s-w if k=="gap" else w-s
-                    stats(row,"standard_"+k,s)
-                    stats(row,"weighted_"+k,w)
-                    stats(row,"gap_reduction" if k=="gap" else "delta_"+k,diff)
-                    cells.extend([f"{s.mean():.5f}",f"{w.mean():.5f}",f"{diff.mean():+.5f}"])
-                rows.append(row)
-                lines.append("| "+" | ".join(cells)+" |")
-    write(out/"evaluation_comparison.csv",rows)
-    (out/"evaluation_comparison.md").write_text("\n".join(lines)+"\n",encoding="utf8")
-
-
-def score_row(model, arm, seed, panel, scores, labels, manifest, w=None):
+def score_row(model, arm, seed, panel, scores, labels, manifest):
     if scores.shape != labels.shape or not np.isfinite(scores).all():
         raise ValueError("Invalid prediction vector")
-    auc = roc_auc_score(labels, scores, sample_weight=w)
+    auc = roc_auc_score(labels, scores)
     return dict(model=model, arm=arm, sampler=ARMS.get(arm,"fixed"), seed=seed,
                 panel=panel, auroc=auc, gap=abs(auc-.5),
-                ap=average_precision_score(labels, scores, sample_weight=w), prevalence=np.average(labels,weights=w),
+                ap=average_precision_score(labels, scores), prevalence=labels.mean(),
                 **manifest["panels"][panel])
 
 
@@ -459,12 +316,10 @@ def stats(row, key, values):
     row[key+"_sd"] = np.std(values,ddof=1) if len(values)>1 else ""
 
 
-# Each comparison pairs runs with the same seed and test panel. The SD
-# reflects changes in training draws on these fixed test examples.
-def summarize(out, metrics, audit, seeds, heading, mode="Ordinary"):
+def summarize(out, metrics, audit, seeds, heading):
     lookup = {(r["model"], r["arm"], r["panel"], r["seed"]):r for r in metrics}
     summary, paired, gains = [], [], []
-    lines = [heading, "", f"{mode} evaluation on frozen panels. SD describes variation across training draws. "
+    lines = [heading, "", "Ordinary evaluation on frozen panels. SD describes variation across training draws. "
              "Compare AP only within a panel. For shortcut probes, a smaller mean |AUROC − 0.5| indicates weaker ranking in either direction.",
              "", "## Fixed heuristics", "", "Both use the full training graph and are scored once per panel.",
              "", "| Heuristic | Panel | AUROC | AP |", "|---|---|---:|---:|"]
@@ -509,7 +364,7 @@ def summarize(out, metrics, audit, seeds, heading, mode="Ordinary"):
                                          lookup["degree",arm,panel,s][key] for s in seeds])
             gains.append(item)
             lines.append(f"| {arm} | {panel} | {item['delta_auroc']:+.5f} | {item['delta_ap']:+.5f} |")
-    lines += ["", "## Mean training mismatch before loss weighting", "",
+    lines += ["", "## Mean training mismatch", "",
               "| Arm | Drug frequency TV | Degree KS | Joint bin TV | Degree product KS |",
               "|---|---:|---:|---:|---:|"]
     for arm in ARMS:
@@ -522,285 +377,6 @@ def summarize(out, metrics, audit, seeds, heading, mode="Ordinary"):
     (out/"comparison.md").write_text(chr(10).join(lines)+chr(10),encoding="utf8")
 
 
-# These published scores provide context. Partial matching can change the
-# training population, so the most direct comparisons are between the four arms.
-# Lise Lefebvre, Drug_Interaction_rapport_FINAL.pdf, Table 4 (published precision).
-LISE = dict(random=0.8799, matched=0.3280, cres=0.3289)
-LABELS = dict(degree="Degree-only logistic regression", degree_plus_cn="Degree + common neighbours",
-              identity="Identity-only logistic regression", degree_product_log1p="Modified degree product",
-              common_neighbors="Common neighbours", lise="Lise, Table 4 (degree only)")
-ARM_NAMES = dict(A="Uniform", B="Yılmaz", C="Degree-bin matching", D="Hybrid")
-
-
-def baseline_report(out, manifest, metrics):
-    """Build from individual scores so fresh and report-only runs use the same calculations."""
-    options = manifest["options"]
-    seeds = options["seeds"]
-    history = not (options["demo"] or options["custom"] or options.get("indices"))
-    kind = "Synthetic demo" if options["demo"] else ("Standard frozen run" if history else "Custom run")
-    expected = {(m,a,p,s) for m in MODELS for a in ARMS for p in PANELS for s in seeds}
-    expected.update((m,"fixed",p,-1) for m in FIXED for p in PANELS)
-    scores = {}
-    for r in metrics:
-        p = r["panel"]
-        key = (r["model"],r["arm"],p,int(r["seed"]))
-        if key in scores or key not in expected:
-            raise ValueError(f"Unexpected or duplicate result: {key}")
-        if any(str(r[k]) != str(v) for k,v in manifest["panels"][p].items()):
-            raise ValueError(f"Panel metadata mismatch: {key}")
-        auc = float(r["auroc"])
-        if not 0 <= auc <= 1:
-            raise ValueError(f"Invalid AUROC: {key}")
-        scores[key] = auc
-    if scores.keys() != expected:
-        raise ValueError("Incomplete metrics for this run")
-    n = manifest["retained"]
-    total = manifest["inputs"]["train"]["rows"]
-    lines = [f"# Baseline comparison — {kind}", "",
-             f"Training positives retained across all four arms: {n:,}/{total:,} ({n/total:.2%}). "
-             "Cells show AUROC, with sample SD across seeds where available.", ""]
-    if history:
-        lines += ["Lise Lefebvre, Drug_Interaction_rapport_FINAL.pdf, Table 4. "
-                  "Historical values are rounded to four decimals and serve as context. "
-                  "Training draws and evaluation subsets may differ.", ""]
-    else:
-        lines += ["Historical comparisons are omitted for synthetic, custom or subset runs.", ""]
-    if n < total:
-        lines += ["Partial matching reduced the training set for every arm. "
-                  "The uniform arm is not a full-data replication.", ""]
-    table, deltas = [], []
-    refs = {m:{p:scores[m,"fixed",p,-1] for p in PANELS} for m in FIXED}
-    if history:
-        refs = {"lise":LISE, **refs}
-    for model in MODELS:
-        lines += ["## "+LABELS[model], "", "| Reference or training sampler | Random | Degree-matched | CRESCENDDI |",
-                  "|---|---:|---:|---:|"]
-        for name in [*refs,*ARMS]:
-            fitted = name in ARMS
-            title = name+" — "+ARM_NAMES[name] if fitted else LABELS[name]
-            row = dict(section=model, label=title, arm=name if fitted else "",
-                       predictor=model if fitted else name, runs=len(seeds) if fitted else ("" if name=="lise" else 1),
-                       retained_fraction=n/total, dataset=kind)
-            cells = []
-            for panel in PANELS:
-                vals = np.array([scores[model,name,panel,s] for s in seeds] if fitted else [refs[name][panel]])
-                avg = float(vals.mean())
-                sd = float(vals.std(ddof=1)) if len(vals)>1 else ""
-                row[panel],row[panel+"_sd"] = avg,sd
-                cells.append(f"{avg:.4f}"+(f" ± {sd:.4f}" if sd!="" else ""))
-                if fitted:
-                    for ref,baseline in refs.items():
-                        base = baseline[panel]
-                        deltas.append(dict(model=model,arm=name,panel=panel,reference=ref,
-                                           mean_auroc=avg,reference_auroc=base,delta_auroc=avg-base,
-                                           gap_reduction=abs(base-.5)-np.mean(np.abs(vals-.5))))
-            table.append(row)
-            lines.append("| "+title+" | "+" | ".join(cells)+" |")
-        lines += [""]
-    lines += ["Fixed controls repeat for readability. Each was evaluated once per panel. "
-              "See baseline_deltas.csv for differences against each reference. "
-              "A positive delta means higher AUROC. Positive gap reduction means closer to chance on average."]
-    write(out/"baseline_comparison.csv",table)
-    write(out/"baseline_deltas.csv",deltas)
-    (out/"baseline_comparison.md").write_text("\n".join(lines)+"\n",encoding="utf8")
-    print("Baseline table:",out/"baseline_comparison.md")
-
-
-def report_only(out):
-    manifest = json.loads((out/"manifest.json").read_text())
-    if manifest.get("status") != "complete" or manifest.get("evaluation") != "ordinary":
-        raise ValueError("Expected a completed ordinary hybrid_controls run")
-    with (out/"metrics.csv").open(newline="") as f:
-        baseline_report(out,manifest,list(csv.DictReader(f)))
-
-
-# 6. Build the graph once, then vary the negative draws.
-# The three evaluation panels use random, degree-matched and CRESCENDDI
-# negatives. The matched test panel is separate from the training bins in C and D.
-def training_diagnostics(pos, neg, wp, wn, d, bins):
-    """Check the distribution the loss actually sees after reweighting."""
-    # C and D match counts by construction. After multiplying by weights,
-    # two bins with equal counts can have very different total weights.
-    def distribution(edges, w):
-        w = w / w.sum()
-        endpoint = mass(edges, w, len(d))
-        degree_mass = np.bincount(d, weights=endpoint)
-        joint = np.bincount(strata(edges, bins), weights=w,
-                            minlength=(int(bins.max())+1)**2)
-        return endpoint, degree_mass, joint
-
-    pe, pd, pj = distribution(pos, wp)
-    ne, nd, nj = distribution(neg, wn)
-    # Group tied degree products before comparing cumulative probabilities.
-    values = np.concatenate([d[pos].prod(axis=1), d[neg].prod(axis=1)])
-    _, index = np.unique(values, return_inverse=True)
-    diff = np.concatenate([wp/wp.sum(), -wn/wn.sum()])
-    product_diff = np.bincount(index.ravel(), weights=diff)
-    return dict(endpoint_tv=tv(pe, ne), joint_bin_tv=tv(pj, nj),
-                degree_ks=np.abs(np.cumsum(pd-nd)).max(),
-                product_ks=np.abs(np.cumsum(product_diff)).max(),
-                shared_nodes=int(np.sum((pe>0) & (ne>0))))
-
-
-def fit_classifier(x, y, train_w=None):
-    # One row is one training pair. A weight of two gives its log loss
-    # twice the influence of a row with weight one. Keeping the total weight
-    # fixed preserves the scale of the loss relative to the L2 penalty.
-    if train_w is not None:
-        if (train_w.shape != y.shape or not np.isfinite(train_w).all()
-                or (train_w < 0).any()):
-            raise ValueError("Invalid training weights")
-        for label in (0, 1):
-            mask = y == label
-            if not np.isclose(train_w[mask].sum(), mask.sum()):
-                raise ValueError("Each class must keep its original total weight")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", ConvergenceWarning)
-        clf = LogisticRegression(solver="lbfgs", C=1., max_iter=500, tol=1e-7)
-        return clf.fit(x, y, sample_weight=train_w)
-
-
-def training_report(out, results, seeds, heading):
-    # Compare the two training losses using the same seed and evaluation weights.
-    # This isolates the effect of training weights on AUROC.
-    rows, all_scores = [], []
-    lines = [heading, "", "## Effect of changing the training loss", "",
-             "1 and 2 use ordinary training. 3 and 4 use node-weighted training.",
-             "1 and 3 use standard evaluation. 2 and 4 use weighted evaluation.",
-             "A = uniform, B = Yılmaz, C = bin matching, D = hybrid.",
-             "Read each arrow as a paired comparison across the same seeds.",
-             "A positive gap reduction means closer to chance. Use this for the degree and identity probes.",
-             "For degree plus common neighbours, compare AUROC and AP. SD measures training variation only."]
-    lookup = {}
-    for i, scores in enumerate(results, 1):
-        for r in scores:
-            if r["arm"] == "fixed":
-                continue  # A fixed rule has no training loss.
-            lookup[i,r["model"],r["arm"],r["panel"],r["seed"]] = r
-            all_scores.append({**r, "configuration":r["arm"]+str(i),
-                               "training":"standard" if i<3 else "node_weighted",
-                               "evaluation":"standard" if i%2 else "node_weighted"})
-    for model in MODELS:
-        lines += ["", "## "+LABELS[model], "",
-                  "| Panel | Comparison | AUROC before | AUROC after | Δ AUROC | SD of Δ | Gap reduction | Δ AP |",
-                  "|---|---|---:|---:|---:|---:|---:|---:|"]
-        for panel, arm, first in itertools.product(PANELS, ARMS, (1,2)):
-            row = dict(model=model, panel=panel, arm=arm, first=arm+str(first),
-                       second=arm+str(first+2), runs=len(seeds),
-                       evaluation="standard" if first==1 else "node_weighted")
-            for key in ("auroc","ap","gap"):
-                a,b = np.array([[lookup[i,model,arm,panel,s][key] for s in seeds]
-                                for i in (first, first+2)])
-                stats(row, "standard_train_"+key, a)
-                stats(row, "weighted_train_"+key, b)
-                stats(row, "gap_reduction" if key=="gap" else "delta_"+key,
-                      a-b if key=="gap" else b-a)
-            rows.append(row)
-            sd = "—" if len(seeds)==1 else f"{row['delta_auroc_sd']:.5f}"
-            lines.append(f"| {panel} | {row['first']} → {row['second']} | "
-                         f"{row['standard_train_auroc']:.5f} | {row['weighted_train_auroc']:.5f} | "
-                         f"{row['delta_auroc']:+.5f} | {sd} | {row['gap_reduction']:+.5f} | {row['delta_ap']:+.5f} |")
-    write(out/"all_configurations.csv", all_scores)
-    write(out/"training_comparison.csv", rows)
-    (out/"training_comparison.md").write_text("\n".join(lines)+"\n",encoding="utf8")
-
-
-# The earlier grid started at zero and jumped to 0.25. By that point,
-# the degree-only ranking in arm D had already changed.
-# Smaller steps near zero help locate the change and show how much
-# effective sample size remains. The original settings provide a check
-# that the earlier results can still be reproduced.
-STRENGTHS = (0., .01, .025, .05, .10, .15, .20, .25, .50, .75, 1.)
-
-
-def blend(w, strength):
-    """Move each full training weight part of the way from one."""
-    if not 0 <= strength <= 1:
-        raise ValueError("Weight strength must be between zero and one")
-    # Example: with lambda = .25, a weight of 5 becomes 2.
-    # The full weights already average one within each class, so this
-    # operation keeps the class totals and the scale of the loss unchanged.
-    return (1 - strength) + strength * w
-
-
-def weight_summary(w):
-    # If a few pairs dominate the loss, ESS can be much smaller than len(w).
-    return float(w.sum()**2 / (w @ w))
-
-
-def curve_report(out, name, raw, heading):
-    # Subtract the baseline for the same seed before computing the SD.
-    # This keeps variation in the negative draw out of the comparison
-    # as far as possible. The test pairs are fixed across all five seeds.
-    groups = {}
-    for row in raw:
-        key = (row["model"],row["panel"],row["evaluation"],row["arm"])
-        groups.setdefault(key, {}).setdefault(row["strength"], {})[row["seed"]] = row
-    table = []
-    lines = [heading, "", "Each row is a mean across training draws. Changes use λ = 0 as the baseline.",
-             "Positive gap reduction means the ranking moved closer to chance. A high AUROC shows that the features can rank these pairs. It cannot establish the biological reason.",
-             "A = uniform, B = Yılmaz, C = bin matching, D = hybrid. AP depends on class prevalence."]
-    previous = None
-    for (model,panel,mode,arm), values in sorted(groups.items()):
-        if previous != (model,panel,mode):
-            previous = (model,panel,mode)
-            lines += ["", f"## {LABELS[model]} · {panel} · {mode}", "",
-                      "| Arm | λ | AUROC | Δ AUROC | Mean absolute gap | Gap reduction | AP |",
-                      "|---|---:|---:|---:|---:|---:|---:|"]
-        seeds = sorted(values[0])
-        for strength in STRENGTHS:
-            r = dict(model=model,panel=panel,evaluation=mode,arm=arm,
-                     strength=strength,runs=len(seeds))
-            for metric in ("auroc","gap","ap"):
-                scores = np.array([values[strength][s][metric] for s in seeds])
-                stats(r, metric, scores)
-                for ref in (0,1,.25):
-                    baseline = np.array([values[ref][s][metric] for s in seeds])
-                    change = scores-baseline
-                    key = "gap_reduction" if metric=="gap" else "delta_"+metric
-                    stats(r, key+"_vs_"+str(ref).replace(".","_"), -change if metric=="gap" else change)
-            table.append(r)
-            lines.append("| {arm} | {strength:.3f} | {auroc:.5f} | {delta_auroc_vs_0:+.5f} | {gap:.5f} | {gap_reduction_vs_0:+.5f} | {ap:.5f} |".format(**r))
-    write(out/(name+".csv"),table)
-    (out/(name+".md")).write_text("\n".join(lines)+"\n", encoding="utf8")
-
-
-def weak_report(out, scores, checks, coefficients, heading):
-    # Compare degree coefficients alongside the scores. Even a small change
-    # in the sign of one coefficient can change the ranking of many pairs.
-    # Check whether the identity gap falls while the degree gap rises.
-    rows = []
-    lines = [heading, "", "## Training weights and shortcut probes", "",
-             "Standard test evaluation, averaged over seeds. The first eight rows of each table cover λ up to 0.250.",
-             "ESS is the effective sample size as a share of each training class. TV compares the weighted joint degree bins.",
-             "The coefficients refer to the smaller and larger log degrees in the degree-only model.",
-             "For shortcut probes compare distance from 0.5 in either direction. The CSV averages that distance across seeds."]
-    for arm in ARMS:
-        for panel in PANELS:
-            lines += ["", f"### {arm} · {ARMS[arm]} · {panel}", "",
-                      "| λ | ESS + | ESS − | Joint TV | β low | β high | Degree AUROC | Identity AUROC | Degree + CN AUROC |",
-                      "|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
-            for strength in STRENGTHS:
-                def matching(data):
-                    return [r for r in data if r["arm"]==arm and r["strength"]==strength]
-                row = dict(arm=arm,panel=panel,strength=strength)
-                for key in ("positive_share","negative_share","joint_bin_tv","degree_ks","endpoint_tv"):
-                    stats(row,key,[r[key] for r in matching(checks)])
-                for key in ("coef_low","coef_high"):
-                    stats(row,key,[r[key] for r in matching(coefficients) if r["model"]=="degree"])
-                for model in MODELS:
-                    subset = [r for r in matching(scores) if r["model"]==model
-                              and r["panel"]==panel and r["evaluation"]=="standard"]
-                    for metric in ("auroc","gap"):
-                        stats(row,model+"_"+metric,[r[metric] for r in subset])
-                rows.append(row)
-                lines.append(("| {strength:.3f} | {positive_share:.1%} | {negative_share:.1%} | {joint_bin_tv:.5f} | "
-                              "{coef_low:+.5f} | {coef_high:+.5f} | {degree_auroc:.5f} | {identity_auroc:.5f} | "
-                              "{degree_plus_cn_auroc:.5f} |").format(**row))
-    write(out/"lambda_overview.csv",rows)
-    (out/"lambda_overview.md").write_text("\n".join(lines)+"\n",encoding="utf8")
-
-
 def run(a):
     data, paths = demo() if a.demo else load_data(a)
     n = 100 if a.demo else a.nodes
@@ -810,8 +386,6 @@ def run(a):
         raise FileExistsError(f"Choose a new output folder. Already exists: {out}")
     train = data["train"]
     d = degree(train, n)
-    # All original training edges contribute to graph features, even if only
-    # a subset can be used as labelled examples for fitting.
     bins, cuts = degree_bins(d, a.n_bins)
     ids, groups, coverage = plan(train, blocked, d, bins, a.allow_partial, a.subset_seed)
     pos = train[ids]
@@ -824,8 +398,8 @@ def run(a):
         heading += " Partial matching. A and B were uniformly subsampled after generation."
     print(heading, flush=True)
     cn = common_counts(train,n)
-    panels, panel_positives = {}, {}
-    manifest = dict(options=vars(a), arms=ARMS, models=MODELS, fixed=FIXED, evaluation="ordinary", additional_evaluation=dict(directory="weighted", method="node_weighted", steps=100, alpha=0.5, separate_classes=True), inputs={k:dict(path=paths.get(k),rows=len(e),
+    panels = {}
+    manifest = dict(options=vars(a), arms=ARMS, models=MODELS, fixed=FIXED, evaluation="ordinary", inputs={k:dict(path=paths.get(k),rows=len(e),
                     sha256=digest(e)) for k,e in data.items()}, panels={},
                     retained=m, retained_fraction=m/len(train), positive_sha256=digest(pos),
                     log_degree_cuts=cuts.tolist(), occupied_bins=len(np.unique(bins)),
@@ -841,7 +415,6 @@ def run(a):
                 raise ValueError(f"Invalid positive indices for {panel}")
             test = test[idx]
         neg = data[panel]
-        panel_positives[panel] = test
         pairs = np.vstack((test,neg))
         panels[panel] = (features(pairs,d,cn),identity(pairs,n),
                          np.repeat([1,0],[len(test),len(neg)]))
@@ -853,70 +426,15 @@ def run(a):
     def status(state):
         manifest["status"] = state
         (out/"manifest.json").write_text(json.dumps(manifest, default=str, indent=2))
-    manifest["training"] = dict(losses=["standard","node_weighted"], steps=100,
-                                separate_classes=True, weighted_directory="weighted_training",
-                                mean_weight_per_class=1, alpha=0.5)
-    manifest["strengths"] = STRENGTHS
-    manifest["validation"] = dict(positive="val", negative="cres_val", selection="none")
     status("incomplete")
-    weighted_out = out/"weighted"
-    weighted_out.mkdir()
-    diagnostics, cache, eval_weights, weighted_metrics = [], {}, {}, []
-    for panel in PANELS:
-        neg = data[panel]
-        pos_test = panel_positives[panel]
-        eval_weights[panel] = panel_weights(out,panel,pos_test,neg,n,cache,diagnostics)
-    write(out/"weights.csv",diagnostics)
-
-    def evaluate(model,arm,seed,panel,scores,labels,standard,weighted):
-        args = (model,arm,seed,panel,scores,labels,manifest)
-        standard.append(score_row(*args))
-        weighted.append(dict(evaluation="node_weighted", **score_row(*args, w=eval_weights[panel])))
-
     xp = features(pos,d,cn)
     y = np.repeat([1,0],m)
     metrics, audit, fits = [], [], []
-    # Both heuristics depend only on the graph. Score each once per panel.
-    # The first ranks by (1+d_i)(1+d_j), which can differ from raw d_i × d_j.
-    # The second preserves the ranking by the number of shared neighbours.
     for panel,(xf,_,yt) in panels.items():
+        # Match the uploaded Yılmaz controls exactly, including the +1 transform.
         for name,scores in zip(FIXED,(xf[:,:2].sum(axis=1),xf[:,2])):
-            evaluate(name,"fixed",-1,panel,scores,yt,metrics,weighted_metrics)
-    # Calculate the positive weights only once because every arm uses
-    # the same retained positives. Each new negative sample needs its own weights.
-    wp, pos_info = weights(pos, n, 100)
-    train_audit, balance, by_degree = [], [], []
-    extra = out/"weighted_training"
-    (extra/"weighted").mkdir(parents=True)
-    extra_metrics, extra_eval, extra_fits = metrics.copy(), weighted_metrics.copy(), []
-    runs = [(out, metrics, weighted_metrics, fits),
-            (extra, extra_metrics, extra_eval, extra_fits)]
-    # Keep the original output folders for the two endpoints.
-    # All the extra fits share the very same training examples.
-    for strength in STRENGTHS[1:-1]:
-        folder = out/f"lambda_{strength:.3f}"
-        (folder/"weighted").mkdir(parents=True)
-        runs.append((folder,metrics.copy(),weighted_metrics.copy(),[]))
-    strengths = (0.,1.,*STRENGTHS[1:-1])
-    sweep, validation, checks, subgroups, coefficients = [], [], [], [], []
-
-    # The frozen CRESCENDDI validation negatives provide a separate check
-    # of the weighting curve before examining the three test populations.
-    vp, vn = data["val"], data["cres_val"]
-    ve = np.vstack((vp,vn))
-    vy = np.repeat([1,0],[len(vp),len(vn)])
-    vf, vi = features(ve,d,cn), identity(ve,n)
-    vw = np.concatenate([weights(e,n,100)[0] for e in (vp,vn)])
-
-    # Group pairs by the less connected drug to check which groups benefit.
-    # Thresholds use training graph degrees only. Ties stay together.
-    cuts_group = np.quantile(d, [1/3,2/3])
-    manifest["degree_group_cuts"] = cuts_group.tolist()
-    masks = {}
-    for panel in PANELS:
-        edges = np.vstack((panel_positives[panel],data[panel]))
-        group = np.searchsorted(cuts_group, d[edges].min(axis=1), side="left")
-        masks[panel] = [group==i for i in range(3)]
+            metrics.append(score_row(name,"fixed",-1,panel,scores,yt,manifest))
+    write(out/"heuristics.csv",metrics)
     for seed in a.seeds:
         for arm, name in ARMS.items():
             print(f"Seed {seed}  {arm}  {name}", flush=True)
@@ -930,107 +448,40 @@ def run(a):
             audit.append(dict(arm=arm,sampler=name,seed=seed,pairs_per_class=m,
                               positive_sha256=manifest["positive_sha256"],negative_sha256=digest(neg),
                               quota_shortfall=short,topup=fill,**info))
-
-            # Apply the same balancing procedure to the training
-            # loss. Test weights never enter fit_classifier().
-            wn, neg_info = weights(neg, n, 100)
-            train_w = np.concatenate((wp,wn))  # positives first, just like x and y
-            for label, w, details in (("positive",wp,pos_info), ("negative",wn,neg_info)):
-                train_audit.append(dict(arm=arm, seed=seed, label=label, pairs=m,
-                                        ess_fraction=details["effective_pairs"]/m,
-                                        weight_sha256=hashlib.sha256(w.astype("<f8").tobytes()).hexdigest(), **details))
-            after = training_diagnostics(pos, neg, wp, wn, d, bins)
-            balance.append(dict(arm=arm,seed=seed,shared_nodes=after["shared_nodes"],
-                                **{"before_"+k:v for k,v in info.items()},
-                                **{"after_"+k:after[k] for k in info}))
-            # Recalculate balance using the actual weights in the loss.
-            # Matching counts does not guarantee matching weighted mass.
-            for strength in STRENGTHS:
-                p, q = blend(wp,strength), blend(wn,strength)
-                diag = after if strength==1 else training_diagnostics(pos,neg,p,q,d,bins)
-                checks.append(dict(arm=arm,seed=seed,strength=strength,
-                    positive_ess=weight_summary(p),negative_ess=weight_summary(q),
-                    positive_share=weight_summary(p)/m,negative_share=weight_summary(q)/m,
-                    positive_max=p.max(),negative_max=q.max(),**diag))
+            # All models see exactly the same pairs in the same order.
             for model in MODELS:
-                print("  Fitting",len(STRENGTHS),"strengths for", model, flush=True)
-                cols = 2 if model=="degree" else 3
-                xt = identity(np.vstack((pos,neg)),n) if model=="identity" else x[:,:cols]
-                for j, (_, standard, weighted, fit_rows) in enumerate(runs):
-                    strength = strengths[j]
-                    # At zero, use the original unweighted v2 fit.
-                    w = blend(train_w,strength) if strength else None
-                    clf = fit_classifier(xt, y, w)
-                    coeff = clf.coef_[0]
-                    fit_rows.append(dict(model=model,arm=arm,seed=seed,iterations=clf.n_iter_[0],
-                                         intercept=clf.intercept_[0],coef_l2=np.linalg.norm(coeff),
-                                         coef_low=coeff[0] if model!="identity" else "",
-                                         coef_high=coeff[1] if model!="identity" else "",
-                                         coef_cn=coeff[2] if model=="degree_plus_cn" else ""))
-                    coefficients.append(dict(strength=strength, **fit_rows[-1]))
-                    vs = clf.decision_function(vi if model=="identity" else vf[:,:cols])
-                    for mode, val_w in (("standard",None),("node_weighted",vw)):
-                        auc = roc_auc_score(vy,vs,sample_weight=val_w)
-                        validation.append(dict(model=model,arm=arm,seed=seed,strength=strength,
-                            panel="cres_val",evaluation=mode,auroc=auc,gap=abs(auc-.5),
-                            ap=average_precision_score(vy,vs,sample_weight=val_w)))
-                    for panel,(xf,xi,yt) in panels.items():
-                        xe = xi if model=="identity" else xf[:,:cols]
-                        scores = clf.decision_function(xe)
-                        evaluate(model,arm,seed,panel,scores,yt,standard,weighted)
-                        sweep.append(dict(strength=strength,evaluation="standard",**standard[-1]))
-                        sweep.append(dict(strength=strength,**weighted[-1]))
-                        for label, mask in zip(("low","middle","high"),masks[panel]):
-                            sub = yt[mask]
-                            # AUROC is undefined if only one class is present.
-                            valid = 0 < sub.sum() < len(sub)
-                            group_score = dict(model=model,arm=arm,seed=seed,panel=panel,
-                                group=label,positives=sub.sum(),negatives=len(sub)-sub.sum(),
-                                auroc=roc_auc_score(sub,scores[mask]) if valid else "")
-                            subgroups.append(dict(strength=strength,**group_score))
-                            if j < 2:
-                                by_degree.append(dict(model=model,arm=arm,seed=seed,panel=panel,
-                                    configuration=arm+str(1+2*j),group=label,positives=sub.sum(),
-                                    negatives=len(sub)-sub.sum(),auroc=group_score["auroc"]))
+                print("  Fitting",model,flush=True)
+                if model=="identity":
+                    xt = identity(np.vstack((pos,neg)),n)
+                else:
+                    cols = 2 if model=="degree" else 3
+                    xt = x[:,:cols]
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error",ConvergenceWarning)
+                    clf = LogisticRegression(solver="lbfgs",C=1.,max_iter=500,tol=1e-7).fit(xt,y)
                 del xt
+                coeff = clf.coef_[0]
+                fits.append(dict(model=model,arm=arm,seed=seed,iterations=clf.n_iter_[0],
+                                 intercept=clf.intercept_[0],coef_l2=np.linalg.norm(coeff),
+                                 coef_low=coeff[0] if model!="identity" else "",
+                                 coef_high=coeff[1] if model!="identity" else "",
+                                 coef_cn=coeff[2] if model=="degree_plus_cn" else ""))
+                for panel,(xf,xi,yt) in panels.items():
+                    xe = xi if model=="identity" else xf[:,:cols]
+                    metrics.append(score_row(model,arm,seed,panel,clf.decision_function(xe),yt,manifest))
+            write(out/"fits.csv",fits)
             write(out/"sampling.csv",audit)
-            write(out/"training_weights.csv",train_audit)
-            write(out/"training_balance.csv",balance)
-            for folder, standard, weighted, fit_rows in runs:
-                write(folder/"fits.csv",fit_rows)
-                write(folder/"metrics.csv",standard)
-                write(folder/"weighted"/"metrics.csv",weighted)
-            write(out/"lambda_metrics.csv",sweep)
-            write(out/"lambda_validation_metrics.csv",validation)
-            write(out/"lambda_fits.csv",coefficients)
-            write(out/"lambda_balance.csv",checks)
-            write(out/"lambda_degree_groups.csv",subgroups)
-    weak_report(out,sweep,checks,coefficients,heading)
-    curve_report(out,"lambda_validation",validation,heading+"\n\n## CRESCENDDI validation")
-    curve_report(out,"lambda_comparison",sweep,heading+"\n\n## Frozen test panels")
-    write(out/"degree_groups.csv",by_degree)
-    for strength,(folder,standard,weighted,_) in zip(strengths,runs):
-        title = heading + ("\n\nNode-weighted training loss." if folder==extra else "")
-        if 0 < strength < 1:
-            title += f"\n\nTraining weight strength λ = {strength:.3f}."
-        for dest, scores, mode in [(folder,standard,"Ordinary"),(folder/"weighted",weighted,"Node-weighted")]:
-            write(dest/"heuristics.csv",[r for r in scores if r["arm"]=="fixed"])
-            summarize(dest,scores,audit,a.seeds,title,mode)
-        compare_evaluations(folder,standard,weighted,diagnostics,title)
-    baseline_report(out,manifest,metrics)
-    training_report(out,(metrics,weighted_metrics,extra_metrics,extra_eval),a.seeds,heading)
-    print("Training comparison:",out/"training_comparison.md")
+            write(out/"metrics.csv",metrics)
+    summarize(out,metrics,audit,a.seeds,heading)
     status("complete")
-    print("Report:",out/"lambda_comparison.md")
+    print("Report:",out/"comparison.md")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--data-dir", type=Path, default=Path("/home/renku/work/data"))
     p.add_argument("--files", type=Path, help="JSON split map, paths relative to frozen_r5")
-    mode = p.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--out", type=Path)
-    mode.add_argument("--report-only", type=Path, help="Completed hybrid_controls results directory")
+    p.add_argument("--out", type=Path, required=True)
     p.add_argument("--demo", action="store_true")
     p.add_argument("--custom", action="store_true", help="Disable frozen row counts")
     p.add_argument("--nodes", type=int, default=4267)
@@ -1041,9 +492,6 @@ if __name__ == "__main__":
     p.add_argument("--indices", type=Path, help="Directory with random.npy, matched.npy, cres.npy")
     p.add_argument("--save-negatives", action="store_true")
     a = p.parse_args()
-    if a.report_only:
-        report_only(a.report_only)
-        sys.exit(0)
     if min(a.seeds+[a.subset_seed])<0 or len(set(a.seeds))!=len(a.seeds) or a.nodes<2:
         p.error("Use unique nonnegative seeds and at least two nodes")
     if a.demo and (a.files or a.indices or a.custom):
