@@ -33,3 +33,33 @@ Start with joint5_coverage.csv. Compare min_per_class 1 (original) and 20 (sensi
 * joint5_sensitivity.csv compares the original and stricter rules for every model and configuration. Blank AUROCs mean no eligible comparisons. Approximate 95% Student t intervals describe the mean over independent training seeds conditional on the fixed data, subset and evaluation weights. They are unadjusted, can extend outside metric bounds and are omitted for single runs including fixed heuristics. They do not quantify uncertainty from sampling different drugs or test examples. Treat small cells and five-seed intervals cautiously.
 
 The original coverage.csv concerns training sampling only. The new reports use the joint5_ prefix. No permutation test or matching tolerance is applied.
+
+## CSV column order fix
+
+The joint-bin writer uses a single explicit header across all batches. The pipeline test checks all arm and seed identifiers against the independent run table and verifies eligible cell counts for the stricter threshold.
+
+To recover an older run, use a fresh output directory and the original, unedited CSVs.
+
+```bash
+python repair_joint5.py /home/renku/work/data/results_GCD/hybrid_v2_joint5_coverage /home/renku/work/data/results_GCD/joint5_repaired
+```
+
+This reads joint5_bins.csv and joint5_runs.csv and produces corrected joint5_bins.csv and joint5_sensitivity.csv. All original files stay intact.
+
+## Numbered reporting
+
+The full_names folder contains 13 files. All numbered reports use descriptive labels and the heading `Training strength (λ)`. Result IDs remain stable. Existing files from earlier exports are left intact.
+
+Install the dependencies with `python -m pip install -r requirements.txt`. New experiments automatically create numbered_reports/full_names. The original files remain available. The original --report-only option still refreshes the baseline only.
+
+To build the new tables from existing results without fitting models, run the following from the code directory. Omit --repaired if the corrected joint5_sensitivity.csv is already in the results folder. Use a new destination to preserve earlier reports.
+
+```bash
+python numbered_reports.py /home/renku/work/data/results_GCD/hybrid_v2_joint5_coverage /home/renku/work/data/results_GCD/numbered_reports --repaired /home/renku/work/data/results_GCD/joint5_repaired
+```
+
+The required inputs are lambda_comparison.csv, lambda_validation.csv, heuristics.csv, weighted/heuristics.csv, joint5_coverage.csv and the corrected joint5_sensitivity.csv from the same experiment. An inconsistent eligibility count stops the export.
+
+The folder includes a filterable Excel workbook with a guide, the six tables, and test subsets by model and population. CSV keeps the original numeric precision. Markdown and Excel display four decimal places. Use the result ID and evaluation column together, for example R138, Within-bin.
+
+The main order is strategy A–D, increasing training strength, models degree, identity, degree plus common neighbours, then random, matched and CRESCENDDI. R001–R396 use the 20-per-class rule. S001–S396 repeat the same configurations at one per class. V001–V132 cover validation and H001–H006 cover the two fixed heuristics. The minimum applies only to within-bin scores. The shortcut and increment tables include test, sensitivity and validation rows with the source IDs. The degree reference ID in the increment table identifies the model subtracted from the combined model.

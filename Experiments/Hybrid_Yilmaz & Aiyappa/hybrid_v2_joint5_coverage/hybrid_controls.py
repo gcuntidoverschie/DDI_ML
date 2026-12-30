@@ -805,6 +805,14 @@ def weak_report(out, scores, checks, coefficients, heading):
 
 # Evaluation uses five bins independently of the training sampler.
 # Sorting the endpoints puts (2, 4) and (4, 2) in the same cell.
+# The first batch starts with the fixed heuristics. Later batches start
+# with fitted models, whose dictionaries put the panel first. Every batch
+# must follow the same header when rows are appended to a single CSV.
+JOINT_COLUMNS = ("model", "arm", "seed", "strength", "panel", "evaluation",
+                 "bin_low", "bin_high", "positives", "negatives",
+                 "comparison_mass", "auroc", "abs_gap")
+
+
 def joint_cells(edges, bins):
     lo, hi = np.sort(bins[edges], axis=1).T
     return [(i+1, j+1, np.flatnonzero((lo == i) & (hi == j)))
@@ -969,6 +977,8 @@ def sensitivity(out, rows):
     with (out/"joint5_bins.csv").open() as f:
         for r in csv.DictReader(f):
             key = tuple(r[k] for k in fields)
+            if r["panel"] not in (*PANELS, "cres_val") or r["arm"] not in (*ARMS, "fixed"):
+                raise ValueError("Unexpected joint-bin columns. Check the CSV header and row order.")
             if r["auroc"] and min(int(r["positives"]),int(r["negatives"]))>=20:
                 by_run[key,r["seed"]].append((float(r["auroc"]),float(r["comparison_mass"])))
     groups = defaultdict(list)
@@ -1228,7 +1238,7 @@ def run(a):
             write(out/"lambda_degree_groups.csv",subgroups)
             # Save each completed arm before moving on to the next one.
             with (out/"joint5_bins.csv").open("a", newline="") as stream:
-                writer = csv.DictWriter(stream, fieldnames=list(details[0]))
+                writer = csv.DictWriter(stream, fieldnames=JOINT_COLUMNS)
                 if stream.tell() == 0:
                     writer.writeheader()
                 writer.writerows(details)
@@ -1251,6 +1261,8 @@ def run(a):
     baseline_report(out,manifest,metrics)
     training_report(out,(metrics,weighted_metrics,extra_metrics,extra_eval),a.seeds,heading)
     print("Training comparison:",out/"training_comparison.md")
+    from numbered_reports import generate
+    generate(out, out/"numbered_reports")
     status("complete")
     print("Report:",out/"lambda_comparison.md")
 

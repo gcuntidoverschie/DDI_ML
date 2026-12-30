@@ -144,6 +144,21 @@ class TestHybrid(unittest.TestCase):
                 with (out/name).open() as f:
                     return list(csv.DictReader(f))
             self.assertEqual(json.loads((out/"manifest.json").read_text())["status"],"complete")
+            # Check every batch, including later seeds of the same arm.
+            from collections import Counter
+            fields = ("model","arm","seed","strength","panel","evaluation")
+            def run_key(row):
+                return tuple(row[k] for k in fields)
+            bins = read("joint5_bins.csv")
+            runs = read("joint5_runs.csv")
+            self.assertEqual(Counter(map(run_key,bins)), Counter({run_key(r):15 for r in runs}))
+            expected = {(r["panel"],r["evaluation"]):int(r["eligible_bins"])
+                        for r in read("joint5_coverage.csv") if r["min_per_class"]=="20"}
+            for r in read("joint5_sensitivity.csv"):
+                if r["min_per_class"]=="20":
+                    count = expected[r["panel"],r["evaluation"]]
+                    self.assertEqual(int(r["eligible_bins"]),count)
+                    self.assertEqual(bool(r["within_auc"]),count>0)
             curves = read("lambda_comparison.csv")
             self.assertEqual(len(curves),792)
             self.assertEqual(len(read("lambda_validation.csv")),264)
